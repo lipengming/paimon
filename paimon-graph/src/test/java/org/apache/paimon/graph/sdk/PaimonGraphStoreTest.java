@@ -438,11 +438,11 @@ class PaimonGraphStoreTest {
                                         "transfer",
                                         Direction.OUT,
                                         1L,
-                                        6,
+                                        4,
                                         DegreeCap.of(10),
                                         ResultCap.of(100)))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("at most 5 hops");
+                .hasMessageContaining("at most 3 hops");
     }
 
     @Test

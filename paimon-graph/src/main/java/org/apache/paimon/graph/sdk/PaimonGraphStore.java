@@ -53,7 +53,8 @@ import static org.apache.paimon.utils.Preconditions.checkArgument;
  */
 public final class PaimonGraphStore implements GraphStore {
 
-    private static final int MAX_HOPS = 5;
+    /** Online traversal boundary: four or more hops belong on the batch graph engines. */
+    private static final int MAX_HOPS = 3;
 
     private final Catalog catalog;
     private final Map<String, VertexBinding> vertices;
@@ -210,8 +211,9 @@ public final class PaimonGraphStore implements GraphStore {
         checkArgument(hops >= 1, "hops must be at least 1, but got %s.", hops);
         checkArgument(
                 hops <= MAX_HOPS,
-                "kHop supports at most %s hops, but got %s; deeper traversals belong on the batch"
-                        + " engines (design §8.3).",
+                "kHop supports at most %s hops online, but got %s; deeper traversals (4+ hops and"
+                        + " global algorithms such as community detection) belong on the batch graph"
+                        + " engines, e.g. Spark GraphX (design §8.3).",
                 MAX_HOPS,
                 hops);
         EdgeBinding binding = edge(edge);
