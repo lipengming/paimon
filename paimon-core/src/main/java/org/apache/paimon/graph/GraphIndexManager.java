@@ -45,8 +45,9 @@ import java.util.Map;
  * tables through the versioned planners, records build state in the per-database {@code
  * graph_index_status} table, and defines the batch backfill contract used by the engine jobs.
  *
- * <p>Create is idempotent (design §5.6 'create 重跑'): existing index tables are kept, status rows
- * are overwritten, and the backfill start snapshot stays the latest base table snapshot.
+ * <p>Create is idempotent (design §5.6 'create 重跑'): when matching adjacency status rows already
+ * exist, the original build baseline and coverage watermark are preserved. An explicit rebuild is
+ * required when the declaration changes or the index has been deleted.
  */
 public final class GraphIndexManager {
 
@@ -70,7 +71,68 @@ public final class GraphIndexManager {
         Table base = catalog.getTable(baseTable);
         TableSchema baseSchema = ((FileStoreTable) base).schema();
         GraphEdgeIndexPlan plan = GraphEdgeIndexPlanner.plan(baseTable.getTableName(), baseSchema);
-        Long buildSnapshotId = latestSnapshotId(base);
+        // Snapshot ids start at one. Zero is the stable baseline for a table that has not
+        // committed its first snapshot yet, so the first append can be maintained as (0, 1].
+        Long latestSnapshot = latestSnapshotId(base);
+        Long buildSnapshotId = latestSnapshot == null ? 0L : latestSnapshot;
+
+        String aggregates =
+                baseSchema.options().get(GraphIndexOptions.GRAPH_EDGE_AGGREGATES.key());
+        List<String> expectedIndexNames = new ArrayList<>();
+        expectedIndexNames.add(plan.edgeTableName());
+        if (plan.reverse()) {
+            expectedIndexNames.add(plan.edgeRevTableName());
+        }
+
+        // A repeated CREATE must resume the existing build, not reset its baseline and backfill
+        // into an aggregation table that may already contain data.
+        List<GraphIndexStatusTable.StatusRow> existingRows = new ArrayList<>();
+        String fullBaseName =
+                baseTable.getDatabaseName() + "." + baseTable.getTableName();
+        for (GraphIndexStatusTable.StatusRow row :
+                GraphIndexStatusTable.read(catalog, baseTable.getDatabaseName())) {
+            if (row.baseTable().equals(fullBaseName)
+                    && INDEX_TYPE_ADJACENCY.equals(row.indexType())) {
+                existingRows.add(row);
+            }
+        }
+        if (!existingRows.isEmpty()) {
+            if (existingRows.size() != expectedIndexNames.size()) {
+                throw new IllegalStateException(
+                        "Graph adjacency index state is incomplete for '"
+                                + fullBaseName
+                                + "'; refusing to recreate or backfill existing index tables.");
+            }
+            List<Identifier> existing = new ArrayList<>();
+            for (String indexName : expectedIndexNames) {
+                GraphIndexStatusTable.StatusRow existingRow = null;
+                for (GraphIndexStatusTable.StatusRow row : existingRows) {
+                    if (row.indexTable().equals(indexName)) {
+                        existingRow = row;
+                        break;
+                    }
+                }
+                if (existingRow == null
+                        || !existingRow.fields().equals(aggregates == null ? "" : aggregates)) {
+                    throw new IllegalStateException(
+                            "Graph adjacency index metadata does not match the current edge "
+                                    + "declaration for '"
+                                    + fullBaseName
+                                    + "'; run an explicit rebuild instead of CREATE.");
+                }
+                if (GraphIndexStatusTable.STATUS_LOGICAL_DELETED.equals(existingRow.status())
+                        || GraphIndexStatusTable.STATUS_DELETED.equals(existingRow.status())) {
+                    throw new IllegalStateException(
+                            "Graph adjacency index '"
+                                    + indexName
+                                    + "' is "
+                                    + existingRow.status()
+                                    + "; explicitly rebuild or restore it before maintenance.");
+                }
+                existing.add(Identifier.create(baseTable.getDatabaseName(), indexName));
+            }
+            return existing;
+        }
 
         List<Identifier> created = new ArrayList<>();
         created.add(createIndexTable(catalog, baseTable, plan.edgeTableName(), plan.edge()));
@@ -79,7 +141,6 @@ public final class GraphIndexManager {
                     createIndexTable(catalog, baseTable, plan.edgeRevTableName(), plan.edgeRev()));
         }
 
-        String aggregates = baseSchema.options().get(GraphIndexOptions.GRAPH_EDGE_AGGREGATES.key());
         long now = System.currentTimeMillis();
         upsertStatus(catalog, baseTable, plan.edgeTableName(), aggregates, buildSnapshotId, now);
         if (plan.reverse()) {

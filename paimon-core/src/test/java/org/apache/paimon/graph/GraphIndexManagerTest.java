@@ -119,6 +119,45 @@ class GraphIndexManagerTest {
 
         List<GraphIndexStatusTable.StatusRow> rows = GraphIndexStatusTable.read(catalog, "mydb");
         assertThat(rows).hasSize(2);
+        assertThat(rows).allSatisfy(
+                row -> {
+                    assertThat(row.status()).isEqualTo(GraphIndexStatusTable.STATUS_BUILDING);
+                    assertThat(row.buildSnapshotId()).isEqualTo(1L);
+                });
+    }
+
+    @Test
+    void testCreateEdgeIndexRetryPreservesActiveWatermark() throws Exception {
+        Identifier base = GraphIndexManagerTestHelper.createTransferBase(catalog, true);
+        GraphIndexManager.createEdgeIndex(catalog, base);
+
+        for (GraphIndexStatusTable.StatusRow row :
+                GraphIndexStatusTable.read(catalog, "mydb")) {
+            GraphIndexStatusTable.upsert(
+                    catalog,
+                    "mydb",
+                    new GraphIndexStatusTable.StatusRow(
+                            row.baseTable(),
+                            row.indexType(),
+                            row.indexTable(),
+                            row.backend(),
+                            row.fields(),
+                            GraphIndexStatusTable.STATUS_ACTIVE,
+                            row.buildSnapshotId(),
+                            5L,
+                            row.updatedAt() + 1));
+        }
+
+        GraphIndexManager.createEdgeIndex(catalog, base);
+
+        List<GraphIndexStatusTable.StatusRow> rows = GraphIndexStatusTable.read(catalog, "mydb");
+        assertThat(rows).hasSize(2);
+        assertThat(rows).allSatisfy(
+                row -> {
+                    assertThat(row.status()).isEqualTo(GraphIndexStatusTable.STATUS_ACTIVE);
+                    assertThat(row.coverageWatermark()).isEqualTo(5L);
+                    assertThat(row.buildSnapshotId()).isEqualTo(1L);
+                });
     }
 
     @Test
@@ -130,8 +169,14 @@ class GraphIndexManagerTest {
         List<GraphIndexStatusTable.StatusRow> rows = GraphIndexStatusTable.read(catalog, "mydb");
         assertThat(rows).hasSize(2);
         for (GraphIndexStatusTable.StatusRow row : rows) {
-            assertThat(row.buildSnapshotId()).isNull();
+            assertThat(row.buildSnapshotId()).isEqualTo(0L);
         }
+        Map<String, String> options = ((FileStoreTable) catalog.getTable(base)).schema().options();
+        assertThat(options)
+                .containsEntry(
+                        GraphIndexOptions.BUILD_SNAPSHOT_KEY_PREFIX + "transfer__edge", "0")
+                .containsEntry(
+                        GraphIndexOptions.BUILD_SNAPSHOT_KEY_PREFIX + "transfer__edge_rev", "0");
     }
 
     @Test

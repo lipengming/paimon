@@ -84,6 +84,7 @@ public class GraphEdgeIndexMaintenanceAction extends TableActionBase {
         TableSchema baseSchema = baseTable.schema();
         String baseName = identifier.getTableName();
         String forwardTableName = GraphEdgeIndexPlanner.edgeTableName(baseName);
+        GraphEdgeIndexMaintainer.ensureNotDropped(baseSchema, forwardTableName, baseName);
         Long from = GraphEdgeIndexMaintainer.effectiveWatermark(baseSchema, forwardTableName);
         checkArgument(
                 from != null,

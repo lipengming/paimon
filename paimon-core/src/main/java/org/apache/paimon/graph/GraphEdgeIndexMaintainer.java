@@ -92,14 +92,8 @@ public final class GraphEdgeIndexMaintainer {
                                                         baseName)));
 
         String forwardTableName = GraphEdgeIndexPlanner.edgeTableName(baseName);
-        checkArgument(
-                !GraphIndexStatusTable.STATUS_LOGICAL_DELETED.equals(
-                        baseSchema
-                                .options()
-                                .get(GraphIndexOptions.STATUS_KEY_PREFIX + forwardTableName)),
-                "Graph adjacency index of '%s' is logically dropped; re-run"
-                        + " create_graph_index to re-enable it.",
-                baseName);
+        ensureNotDropped(baseSchema, forwardTableName, baseName);
+        ensureStatusNotDropped(statusRows(catalog, baseTable).get(forwardTableName), forwardTableName);
         Long from = effectiveWatermark(baseSchema, forwardTableName);
         checkArgument(
                 from != null,
@@ -182,6 +176,8 @@ public final class GraphEdgeIndexMaintainer {
                                                         baseName)));
         Map<String, GraphIndexStatusTable.StatusRow> previous = statusRows(catalog, baseTable);
         String forwardTableName = GraphEdgeIndexPlanner.edgeTableName(baseName);
+        ensureNotDropped(baseSchema, forwardTableName, baseName);
+        ensureStatusNotDropped(previous.get(forwardTableName), forwardTableName);
         advanceWatermark(
                 catalog,
                 baseTable,
@@ -192,6 +188,8 @@ public final class GraphEdgeIndexMaintainer {
                 toInclusive);
         if (decl.reverse()) {
             String reverseTableName = GraphEdgeIndexPlanner.edgeRevTableName(baseName);
+            ensureNotDropped(baseSchema, reverseTableName, baseName);
+            ensureStatusNotDropped(previous.get(reverseTableName), reverseTableName);
             advanceWatermark(
                     catalog,
                     baseTable,
@@ -201,6 +199,37 @@ public final class GraphEdgeIndexMaintainer {
                     fromExclusive,
                     toInclusive);
         }
+    }
+
+    /**
+     * Fails closed for indexes that have been logically dropped or purged. This guard is used by
+     * both the engine-agnostic maintainer and the Flink action so a stale scheduled job cannot
+     * transition a deleted index back to ACTIVE.
+     */
+    public static void ensureNotDropped(
+            TableSchema baseSchema, String indexTableName, String baseName) {
+        String status =
+                baseSchema.options().get(GraphIndexOptions.STATUS_KEY_PREFIX + indexTableName);
+        checkArgument(
+                !GraphIndexStatusTable.STATUS_LOGICAL_DELETED.equals(status)
+                        && !GraphIndexStatusTable.STATUS_DELETED.equals(status),
+                "Graph adjacency index '%s' of '%s' is %s; refusing maintenance.",
+                indexTableName,
+                baseName,
+                status);
+    }
+
+    private static void ensureStatusNotDropped(
+            @Nullable GraphIndexStatusTable.StatusRow row, String indexTableName) {
+        if (row == null) {
+            return;
+        }
+        checkArgument(
+                !GraphIndexStatusTable.STATUS_LOGICAL_DELETED.equals(row.status())
+                        && !GraphIndexStatusTable.STATUS_DELETED.equals(row.status()),
+                "Graph adjacency index '%s' is %s; refusing maintenance.",
+                indexTableName,
+                row.status());
     }
 
     @Nullable
@@ -275,11 +304,21 @@ public final class GraphEdgeIndexMaintainer {
             @Nullable GraphIndexStatusTable.StatusRow previous,
             long from,
             long to) {
+        // Re-read status immediately before publishing the watermark. A concurrent logical
+        // drop must never be overwritten by this maintenance run's ACTIVE transition.
+        GraphIndexStatusTable.StatusRow current =
+                statusRows(catalog, baseTable).get(indexTableName);
+        ensureStatusNotDropped(current, indexTableName);
         Long buildSnapshotId =
-                previous == null || previous.buildSnapshotId() == null
-                        ? from
-                        : previous.buildSnapshotId();
-        String fields = previous == null ? "" : previous.fields();
+                current == null || current.buildSnapshotId() == null
+                        ? (previous == null || previous.buildSnapshotId() == null
+                                ? from
+                                : previous.buildSnapshotId())
+                        : current.buildSnapshotId();
+        String fields =
+                current == null
+                        ? (previous == null ? "" : previous.fields())
+                        : current.fields();
         GraphIndexStatusTable.upsert(
                 catalog,
                 baseTable.getDatabaseName(),
