@@ -120,6 +120,9 @@ public final class GraphEdgeIndexMaintainer {
 
         String reverseTableName = GraphEdgeIndexPlanner.edgeRevTableName(baseName);
         if (decl.reverse()) {
+            ensureNotDropped(baseSchema, reverseTableName, baseName);
+            ensureStatusNotDropped(
+                    previous.get(reverseTableName), reverseTableName);
             writePartialAggregates(
                     loadIndexTable(catalog, baseTable, reverseTableName),
                     baseName,
