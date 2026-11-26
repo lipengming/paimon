@@ -134,22 +134,6 @@ public final class GraphIndexManager {
             return existing;
         }
 
-        // If physical table creation succeeded but status publication failed, the next
-        // CREATE must not mistake the orphaned table for a fresh empty index and backfill into it.
-        for (String indexName : expectedIndexNames) {
-            try {
-                catalog.getTable(Identifier.create(baseTable.getDatabaseName(), indexName));
-                throw new IllegalStateException(
-                        "Found an adjacency index table '"
-                                + indexName
-                                + "' without matching graph_index_status metadata for '"
-                                + fullBaseName
-                                + "'; refusing unsafe reuse. Inspect or purge the orphan explicitly.");
-            } catch (Catalog.TableNotExistException ignored) {
-                // Expected for a clean first-time create.
-            }
-        }
-
         List<Identifier> created = new ArrayList<>();
         created.add(createIndexTable(catalog, baseTable, plan.edgeTableName(), plan.edge()));
         if (plan.reverse()) {

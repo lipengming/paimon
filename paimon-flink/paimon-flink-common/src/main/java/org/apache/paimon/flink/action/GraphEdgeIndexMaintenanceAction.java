@@ -85,6 +85,11 @@ public class GraphEdgeIndexMaintenanceAction extends TableActionBase {
         String baseName = identifier.getTableName();
         String forwardTableName = GraphEdgeIndexPlanner.edgeTableName(baseName);
         GraphEdgeIndexMaintainer.ensureNotDropped(baseSchema, forwardTableName, baseName);
+        String reverseTableName = GraphEdgeIndexPlanner.edgeRevTableName(baseName);
+        if (baseSchema.options().containsKey(
+                org.apache.paimon.options.GraphIndexOptions.STATUS_KEY_PREFIX + reverseTableName)) {
+            GraphEdgeIndexMaintainer.ensureNotDropped(baseSchema, reverseTableName, baseName);
+        }
         Long from = GraphEdgeIndexMaintainer.effectiveWatermark(baseSchema, forwardTableName);
         checkArgument(
                 from != null,
